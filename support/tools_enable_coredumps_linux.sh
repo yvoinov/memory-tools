@@ -1,7 +1,7 @@
 #!/bin/bash
 # tools_enable_coredumps_linux.sh
 #
-# Version 2.2
+# Version 2.4
 # Written by Y.Voinov (C) 2026
 
 set -u
@@ -74,7 +74,6 @@ done
 
 # Check arguments for fast fail in case of incorrect input
 if [ "$NONINTERACTIVE" -eq 1 ]; then
-
   case "${LIMIT_CHOICE:-1}" in
     1|2)
       ;;
@@ -92,11 +91,19 @@ if [ "$NONINTERACTIVE" -eq 1 ]; then
       exit 1
       ;;
   esac
-
 fi
 
-ok(){ echo "[OK] $*"; PASS=$((PASS+1)); }
-nok(){ echo "[NOT OK] $*"; FAIL=$((FAIL+1)); }
+ok()
+{
+  echo "[OK] $*"
+  PASS=$((PASS+1))
+}
+
+nok()
+{
+  echo "[NOT OK] $*"
+  FAIL=$((FAIL+1))
+}
 
 check_os()
 {
@@ -218,21 +225,21 @@ detect_backend()
 
 configure_external_handler()
 {
-    [ "$BACKEND" = "external-handler" ] || return 0
+  [ "$BACKEND" = "external-handler" ] || return 0
 
-    mkdir -p /var/crash || {
-        nok "Unable to create /var/crash"
-        return 1
-    }
+  mkdir -p /var/crash || {
+    nok "Unable to create /var/crash"
+    return 1
+  }
 
-    echo "/var/crash/core.%e.%p.%t" > /proc/sys/kernel/core_pattern || {
-        nok "Failed to replace external coredump handler"
-        return 1
-    }
+  echo "/var/crash/core.%e.%p.%t" > /proc/sys/kernel/core_pattern || {
+    nok "Failed to replace external coredump handler"
+    return 1
+  }
 
-    echo 0 > /proc/sys/kernel/core_uses_pid 2>/dev/null || true
+  echo 0 > /proc/sys/kernel/core_uses_pid 2>/dev/null || true
 
-    ok "Temporarily replaced external coredump handler"
+  ok "Temporarily replaced external coredump handler"
 }
 
 configure_systemd_limits()
@@ -261,7 +268,7 @@ check_coredump_storage_limits()
 
   if command -v systemd-analyze >/dev/null 2>&1; then
     systemd-analyze cat-config systemd/coredump.conf 2>/dev/null | \
-    grep -E 'Storage=|Compress=|ProcessSizeMax=|ExternalSizeMax=|JournalSizeMax=|MaxUse=|KeepFree=' || true
+      grep -E 'Storage=|Compress=|ProcessSizeMax=|ExternalSizeMax=|JournalSizeMax=|MaxUse=|KeepFree=' || true
   fi
 
   ok "Storage limits checked"
@@ -312,7 +319,6 @@ wait_for_coredump()
   local ELAPSED=0
 
   while [ "$ELAPSED" -lt "$TIMEOUT" ]; do
-
     if [ "$BACKEND" = "systemd-coredump" ] && [ "$HAS_COREDUMPCTL" -eq 1 ]; then
       coredumpctl --no-pager info "$TEST_PID" >/dev/null 2>&1 && return 0
     fi
@@ -321,8 +327,6 @@ wait_for_coredump()
       for d in /var/spool/abrt/ccpp-*; do
         [ -d "$d" ] || continue
 
-        # ABRT does not reliably persist PID in all builds
-        # so we bind by timestamp marker file or directory mtime
         if [ -f "$d/pid" ]; then
           PID_IN_DIR=$(cat "$d/pid" 2>/dev/null || echo "")
           [ "$PID_IN_DIR" = "$TEST_PID" ] && return 0
@@ -347,10 +351,10 @@ wait_for_coredump()
 
 test_coredump()
 {
-  local START_TS
   START_TS=$(date +%s)
 
   rm -f /tmp/coredump_test.pid
+  TEST_FILE=""
 
   ulimit -c unlimited || {
     nok "Unable to set core size limit"
@@ -367,10 +371,14 @@ test_coredump()
 
   TEST_PID=$(cat /tmp/coredump_test.pid 2>/dev/null || true)
 
-  wait_for_coredump "$START_TS" 10 || true
+  wait_for_coredump 10 || true
 
   if [ "$BACKEND" = "systemd-coredump" ] && [ "$HAS_COREDUMPCTL" -eq 1 ]; then
-    coredumpctl --no-pager info "$TEST_PID" >/dev/null 2>&1 && ok "Coredump detected" || nok "Coredump not detected"
+    if coredumpctl --no-pager info "$TEST_PID" >/dev/null 2>&1; then
+      ok "Coredump detected"
+    else
+      nok "Coredump not detected"
+    fi
     return
   fi
 
@@ -393,8 +401,6 @@ test_coredump()
     return
   fi
 
-  locate_test_coredump
-
   if [ -n "${TEST_FILE:-}" ]; then
     ok "Coredump detected (file backend)"
   else
@@ -407,12 +413,10 @@ locate_test_coredump()
   local FOUND=""
 
   if [ "$BACKEND" = "systemd-coredump" ] && [ "$HAS_COREDUMPCTL" -eq 1 ]; then
-
     FOUND=$(coredumpctl --no-pager info "$TEST_PID" 2>/dev/null | \
       awk '/Storage:/ {print $2}' | tail -n 1)
 
   elif [ "$BACKEND" = "abrt" ]; then
-
     FOUND=$(find /var/spool/abrt \
       -maxdepth 1 \
       -type d \
@@ -420,12 +424,10 @@ locate_test_coredump()
       2>/dev/null | head -n 1)
 
   else
-
     FOUND=$(find /var/crash /var/lib/coredumps \
       -maxdepth 1 \
       -type f \
       2>/dev/null | grep "$TEST_PID" | head -n 1 || true)
-
   fi
 
   if [ -n "$FOUND" ]; then
@@ -505,7 +507,6 @@ configure_systemd_limits
 check_coredump_storage_limits
 configure_coredump_storage
 test_coredump
-locate_test_coredump
 delete_test_coredump
 show_effective_configuration
 summary
