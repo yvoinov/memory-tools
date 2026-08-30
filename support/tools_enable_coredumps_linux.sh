@@ -1,7 +1,7 @@
 #!/bin/bash
 # tools_enable_coredumps_linux.sh
 #
-# Version 2.4
+# Version 2.6
 # Written by Y.Voinov (C) 2026
 
 set -u
@@ -50,13 +50,19 @@ while [ $# -gt 0 ]; do
     -c|-C|--limit-choice)
       opt="$1"
       shift
-      [ $# -gt 0 ] || { echo "Missing argument for $opt"; exit 1; }
+      [ $# -gt 0 ] || {
+        echo "Missing argument for $opt"
+        exit 1
+      }
       LIMIT_CHOICE="$1"
       ;;
     -d|-D|--delete-core)
       opt="$1"
       shift
-      [ $# -gt 0 ] || { echo "Missing argument for $opt"; exit 1; }
+      [ $# -gt 0 ] || {
+        echo "Missing argument for $opt"
+        exit 1
+      }
       DELETE_CORE="$1"
       ;;
     -h|-H|--help)
@@ -72,7 +78,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-# Check arguments for fast fail in case of incorrect input
+# Check arguments for fast fail in case of incorrect input.
 if [ "$NONINTERACTIVE" -eq 1 ]; then
   case "${LIMIT_CHOICE:-1}" in
     1|2)
@@ -96,34 +102,51 @@ fi
 ok()
 {
   echo "[OK] $*"
-  PASS=$((PASS+1))
+  PASS=$((PASS + 1))
 }
 
 nok()
 {
   echo "[NOT OK] $*"
-  FAIL=$((FAIL+1))
+  FAIL=$((FAIL + 1))
 }
 
 check_os()
 {
-  [ "$(uname)" = "Linux" ] || { echo "Unsupported OS"; exit 1; }
+  [ "$(uname)" = "Linux" ] || {
+    echo "Unsupported OS"
+    exit 1
+  }
   ok "Running on Linux"
 }
 
 check_root()
 {
-  [ "$(id -u)" -eq 0 ] || { echo "Must run as root"; exit 1; }
+  [ "$(id -u)" -eq 0 ] || {
+    echo "Must run as root"
+    exit 1
+  }
   ok "Running as root"
 }
 
 save_state_kv()
 {
-  mkdir -p "$STATE_DIR"
-  touch "$STATE_FILE"
-  grep -v "^$1=" "$STATE_FILE" > "$STATE_FILE.tmp" 2>/dev/null || true
-  echo "$1=$2" >> "$STATE_FILE.tmp"
-  mv "$STATE_FILE.tmp" "$STATE_FILE"
+  local key="$1"
+  local value="$2"
+  local tmp_file
+
+  mkdir -p "$STATE_DIR" || return 1
+  touch "$STATE_FILE" || return 1
+
+  tmp_file="${STATE_FILE}.tmp.$$"
+
+  grep -v "^${key}=" "$STATE_FILE" > "$tmp_file" 2>/dev/null || true
+  echo "${key}=${value}" >> "$tmp_file" || {
+    rm -f "$tmp_file"
+    return 1
+  }
+
+  mv "$tmp_file" "$STATE_FILE"
 }
 
 detect_features()
@@ -139,6 +162,7 @@ detect_features()
   [ -d /etc/sysctl.d ] && HAS_SYSCTL_D=1
 
   save_state_kv HAS_SYSTEMD "$HAS_SYSTEMD"
+  save_state_kv HAS_COREDUMPCTL "$HAS_COREDUMPCTL"
   save_state_kv HAS_LIMITS_D "$HAS_LIMITS_D"
   save_state_kv HAS_SYSCTL_D "$HAS_SYSCTL_D"
 
@@ -156,7 +180,8 @@ root hard core unlimited
 EOF
     save_state_kv LIMITS_MODE limitsd
   else
-    grep -q "$SCRIPT_TAG" /etc/security/limits.conf 2>/dev/null || cat >> /etc/security/limits.conf <<EOF
+    if ! grep -q "$SCRIPT_TAG" /etc/security/limits.conf 2>/dev/null; then
+      cat >> /etc/security/limits.conf <<EOF
 
 $MARK_BEGIN
 * soft core unlimited
@@ -165,28 +190,35 @@ root soft core unlimited
 root hard core unlimited
 $MARK_END
 EOF
+    fi
     save_state_kv LIMITS_MODE limitsconf
   fi
+
   ok "Configured limits"
 }
 
 configure_suid_dumpable()
 {
-  OLD=$(cat /proc/sys/fs/suid_dumpable 2>/dev/null)
-  save_state_kv OLD_SUID_DUMPABLE "$OLD"
+  OLD_SUID_DUMPABLE=$(cat /proc/sys/fs/suid_dumpable 2>/dev/null || echo "")
+  save_state_kv OLD_SUID_DUMPABLE "$OLD_SUID_DUMPABLE"
 
-  echo 2 > /proc/sys/fs/suid_dumpable
+  echo 2 > /proc/sys/fs/suid_dumpable || {
+    nok "Failed to configure fs.suid_dumpable"
+    return 1
+  }
 
   if [ "$HAS_SYSCTL_D" -eq 1 ]; then
     echo "fs.suid_dumpable=2" > "$SYSCTL_D_FILE"
     save_state_kv SYSCTL_MODE sysctld
   else
-    grep -q "$SCRIPT_TAG" /etc/sysctl.conf 2>/dev/null || cat >> /etc/sysctl.conf <<EOF
+    if ! grep -q "$SCRIPT_TAG" /etc/sysctl.conf 2>/dev/null; then
+      cat >> /etc/sysctl.conf <<EOF
 
 $MARK_BEGIN
 fs.suid_dumpable=2
 $MARK_END
 EOF
+    fi
     save_state_kv SYSCTL_MODE sysctlconf
   fi
 
@@ -195,7 +227,7 @@ EOF
 
 detect_backend()
 {
-  CORE_PATTERN=$(cat /proc/sys/kernel/core_pattern)
+  CORE_PATTERN=$(cat /proc/sys/kernel/core_pattern 2>/dev/null || echo "")
   BACKEND=file
 
   save_state_kv ORIGINAL_CORE_PATTERN "$CORE_PATTERN"
@@ -204,15 +236,12 @@ detect_backend()
     *systemd-coredump*)
       BACKEND=systemd-coredump
       ;;
-
     *abrt*)
       BACKEND=abrt
       ;;
-
     \|*)
       BACKEND=external-handler
       ;;
-
     *)
       BACKEND=file
       ;;
@@ -246,7 +275,10 @@ configure_systemd_limits()
 {
   [ "$HAS_SYSTEMD" -eq 1 ] || return 0
 
-  mkdir -p /etc/systemd/system.conf.d
+  mkdir -p /etc/systemd/system.conf.d || {
+    nok "Unable to create systemd system.conf.d directory"
+    return 1
+  }
 
   cat > "$SYSTEMD_DROPIN" <<EOF
 [Manager]
@@ -255,7 +287,11 @@ EOF
 
   save_state_kv SYSTEMD_DROPIN_CREATED 1
 
-  systemctl daemon-reexec >/dev/null 2>&1 || true
+  systemctl daemon-reexec >/dev/null 2>&1 || {
+    nok "Failed to reload systemd manager configuration"
+    return 1
+  }
+
   ok "Configured DefaultLimitCORE"
 }
 
@@ -267,7 +303,7 @@ check_coredump_storage_limits()
   echo "=== Coredump Storage Configuration ==="
 
   if command -v systemd-analyze >/dev/null 2>&1; then
-    systemd-analyze cat-config systemd/coredump.conf 2>/dev/null | \
+    systemd-analyze cat-config systemd/coredump.conf 2>/dev/null |
       grep -E 'Storage=|Compress=|ProcessSizeMax=|ExternalSizeMax=|JournalSizeMax=|MaxUse=|KeepFree=' || true
   fi
 
@@ -285,14 +321,29 @@ configure_coredump_storage()
   if [ "$NONINTERACTIVE" -eq 1 ]; then
     choice="${LIMIT_CHOICE:-1}"
   else
-    printf "Choice [1]: "
-    IFS= read -r choice
-    [ -z "${choice:-}" ] && choice=1
+    while :; do
+      printf "Choice [1]: "
+      IFS= read -r choice
+
+      [ -z "${choice:-}" ] && choice=1
+
+      case "$choice" in
+        1|2)
+          break
+          ;;
+        *)
+          echo "Invalid choice: $choice"
+          ;;
+      esac
+    done
   fi
 
   case "$choice" in
     2)
-      mkdir -p /etc/systemd/coredump.conf.d
+      mkdir -p /etc/systemd/coredump.conf.d || {
+        nok "Unable to create systemd coredump.conf.d directory"
+        return 1
+      }
 
       cat > "$COREDUMP_DROPIN" <<EOF
 [Coredump]
@@ -302,48 +353,81 @@ EOF
 
       save_state_kv COREDUMP_DROPIN_CREATED 1
 
-      systemctl daemon-reload >/dev/null 2>&1 || true
+      systemctl daemon-reload >/dev/null 2>&1 || {
+        nok "Failed to reload systemd coredump configuration"
+        return 1
+      }
 
       ok "Configured coredump storage"
       ;;
-
-    *)
+    1)
       ok "Kept current coredump configuration"
       ;;
   esac
 }
 
+locate_test_coredump()
+{
+  local found=""
+
+  TEST_FILE=""
+
+  if [ "$BACKEND" = "systemd-coredump" ] && [ "$HAS_COREDUMPCTL" -eq 1 ]; then
+    found=$(coredumpctl --no-pager info "$TEST_PID" 2>/dev/null |
+      awk '$1 == "Storage:" {print $2}' | tail -n 1)
+
+    case "$found" in
+      /*)
+        if [ -f "$found" ]; then
+          TEST_FILE="$found"
+        fi
+        ;;
+    esac
+
+  elif [ "$BACKEND" = "abrt" ]; then
+    found=$(find /var/spool/abrt \
+      -maxdepth 1 \
+      -type d \
+      -name "ccpp-*-${TEST_PID}" \
+      2>/dev/null | head -n 1)
+
+    if [ -n "$found" ] && [ -d "$found" ]; then
+      TEST_FILE="$found"
+    fi
+
+  else
+    found=$(find /var/crash /var/lib/coredumps \
+      -maxdepth 1 \
+      -type f \
+      2>/dev/null |
+      grep "$TEST_PID" |
+      head -n 1 || true)
+
+    if [ -n "$found" ] && [ -f "$found" ]; then
+      TEST_FILE="$found"
+    fi
+  fi
+
+  if [ -n "${TEST_FILE:-}" ]; then
+    echo "Detected coredump file: $TEST_FILE"
+    return 0
+  fi
+
+  return 1
+}
+
 wait_for_coredump()
 {
-  local TIMEOUT=${1:-10}
-  local ELAPSED=0
+  local timeout="${1:-10}"
+  local elapsed=0
 
-  while [ "$ELAPSED" -lt "$TIMEOUT" ]; do
-    if [ "$BACKEND" = "systemd-coredump" ] && [ "$HAS_COREDUMPCTL" -eq 1 ]; then
-      coredumpctl --no-pager info "$TEST_PID" >/dev/null 2>&1 && return 0
-    fi
-
-    if [ "$BACKEND" = "abrt" ]; then
-      for d in /var/spool/abrt/ccpp-*; do
-        [ -d "$d" ] || continue
-
-        if [ -f "$d/pid" ]; then
-          PID_IN_DIR=$(cat "$d/pid" 2>/dev/null || echo "")
-          [ "$PID_IN_DIR" = "$TEST_PID" ] && return 0
-        fi
-
-        DIR_TS=$(stat -c %Y "$d" 2>/dev/null || echo 0)
-        [ "$DIR_TS" -ge "${START_TS:-0}" ] && return 0
-      done
-    fi
-
-    if [ "$BACKEND" = "file" ]; then
-      locate_test_coredump >/dev/null 2>&1
-      [ -n "${TEST_FILE:-}" ] && return 0
+  while [ "$elapsed" -lt "$timeout" ]; do
+    if locate_test_coredump >/dev/null 2>&1; then
+      return 0
     fi
 
     sleep 1
-    ELAPSED=$((ELAPSED + 1))
+    elapsed=$((elapsed + 1))
   done
 
   return 1
@@ -352,9 +436,10 @@ wait_for_coredump()
 test_coredump()
 {
   START_TS=$(date +%s)
+  TEST_FILE=""
+  TEST_PID=""
 
   rm -f /tmp/coredump_test.pid
-  TEST_FILE=""
 
   ulimit -c unlimited || {
     nok "Unable to set core size limit"
@@ -371,68 +456,25 @@ test_coredump()
 
   TEST_PID=$(cat /tmp/coredump_test.pid 2>/dev/null || true)
 
-  wait_for_coredump 10 || true
-
-  if [ "$BACKEND" = "systemd-coredump" ] && [ "$HAS_COREDUMPCTL" -eq 1 ]; then
-    if coredumpctl --no-pager info "$TEST_PID" >/dev/null 2>&1; then
-      ok "Coredump detected"
-    else
-      nok "Coredump not detected"
-    fi
+  if [ -z "$TEST_PID" ]; then
+    nok "Unable to determine test process PID"
     return
   fi
 
-  if [ "$BACKEND" = "abrt" ]; then
-    ABRT_FOUND=$(ls -1td /var/spool/abrt/ccpp-* 2>/dev/null | head -n 1)
-
-    if [ -n "$ABRT_FOUND" ]; then
-      ABRT_TIME=$(stat -c %Y "$ABRT_FOUND" 2>/dev/null || echo 0)
-
-      if [ "$ABRT_TIME" -ge "$START_TS" ]; then
-        TEST_FILE="$ABRT_FOUND"
-        ok "Coredump detected (ABRT)"
-      else
-        nok "Coredump not detected (ABRT)"
-      fi
-    else
-      nok "Coredump not detected (ABRT)"
-    fi
-
-    return
-  fi
-
-  if [ -n "${TEST_FILE:-}" ]; then
-    ok "Coredump detected (file backend)"
+  if wait_for_coredump 10; then
+    case "$BACKEND" in
+      systemd-coredump)
+        ok "Coredump detected: $TEST_FILE"
+        ;;
+      abrt)
+        ok "Coredump detected (ABRT): $TEST_FILE"
+        ;;
+      external-handler|file)
+        ok "Coredump detected (file backend): $TEST_FILE"
+        ;;
+    esac
   else
-    nok "Coredump not detected (file backend)"
-  fi
-}
-
-locate_test_coredump()
-{
-  local FOUND=""
-
-  if [ "$BACKEND" = "systemd-coredump" ] && [ "$HAS_COREDUMPCTL" -eq 1 ]; then
-    FOUND=$(coredumpctl --no-pager info "$TEST_PID" 2>/dev/null | \
-      awk '/Storage:/ {print $2}' | tail -n 1)
-
-  elif [ "$BACKEND" = "abrt" ]; then
-    FOUND=$(find /var/spool/abrt \
-      -maxdepth 1 \
-      -type d \
-      -name "ccpp-*-${TEST_PID}" \
-      2>/dev/null | head -n 1)
-
-  else
-    FOUND=$(find /var/crash /var/lib/coredumps \
-      -maxdepth 1 \
-      -type f \
-      2>/dev/null | grep "$TEST_PID" | head -n 1 || true)
-  fi
-
-  if [ -n "$FOUND" ]; then
-    TEST_FILE="$FOUND"
-    echo "Detected coredump file: $TEST_FILE"
+    nok "Coredump not detected"
   fi
 }
 
@@ -444,18 +486,20 @@ ask_yn()
 
   if [ "$NONINTERACTIVE" -eq 1 ]; then
     ans="${DELETE_CORE:-$default}"
+  elif [ -t 0 ]; then
+    printf "%s (Y/N): " "$prompt"
+    IFS= read -r ans </dev/tty || ans=""
   else
-    if [ -t 0 ]; then
-      printf "%s (Y/N): " "$prompt"
-      IFS= read -r ans </dev/tty || ans=""
-    else
-      ans="$default"
-    fi
+    ans="$default"
   fi
 
   case "$ans" in
-    Y|y) return 0 ;;
-    *) return 1 ;;
+    Y|y)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
   esac
 }
 
@@ -465,16 +509,33 @@ delete_test_coredump()
 
   sleep 1
 
-  if ask_yn "Delete test coredump" "N"; then
-    if [ "$BACKEND" = "abrt" ] && command -v abrt-cli >/dev/null 2>&1; then
-      abrt-cli remove "$TEST_FILE" >/dev/null 2>&1 || rm -rf "$TEST_FILE"
-      ok "Deleted test coredump"
-    else
-      rm -rf "$TEST_FILE" >/dev/null 2>&1
-      ok "Deleted test coredump"
-    fi
-  else
+  if ! ask_yn "Delete test coredump" "N"; then
     ok "Test coredump left in place"
+    return
+  fi
+
+  if [ "$BACKEND" = "abrt" ] &&
+    command -v abrt-cli >/dev/null 2>&1; then
+    if abrt-cli remove "$TEST_FILE" >/dev/null 2>&1 ||
+      rm -rf "$TEST_FILE" >/dev/null 2>&1; then
+      if [ ! -e "$TEST_FILE" ]; then
+        TEST_FILE=""
+        ok "Deleted test coredump"
+      else
+        nok "Failed to delete test coredump"
+      fi
+    else
+      nok "Failed to delete test coredump"
+    fi
+    return
+  fi
+
+  if rm -f "$TEST_FILE" >/dev/null 2>&1 &&
+    [ ! -e "$TEST_FILE" ]; then
+    TEST_FILE=""
+    ok "Deleted test coredump"
+  else
+    nok "Failed to delete test coredump"
   fi
 }
 
@@ -484,7 +545,8 @@ show_effective_configuration()
   echo "=== Effective Coredump Configuration ==="
   echo "Backend            : $BACKEND"
   echo "fs.suid_dumpable   : $(cat /proc/sys/fs/suid_dumpable 2>/dev/null)"
-  echo "kernel.core_pattern: $(cat /proc/sys/kernel/core_pattern)"
+  echo "kernel.core_pattern: $(cat /proc/sys/kernel/core_pattern 2>/dev/null)"
+
   [ -f "$SYSTEMD_DROPIN" ] && cat "$SYSTEMD_DROPIN"
   [ -f "$COREDUMP_DROPIN" ] && cat "$COREDUMP_DROPIN"
 }
@@ -510,4 +572,5 @@ test_coredump
 delete_test_coredump
 show_effective_configuration
 summary
+
 exit 0
