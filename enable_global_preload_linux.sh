@@ -3,7 +3,7 @@
 #####################################################################################
 ## The script for enable non-system allocator global preload. Linux version.
 ##
-## Version 1.4
+## Version 1.7
 ## Written by Y.Voinov (C) 2025-2026
 #####################################################################################
 
@@ -17,9 +17,8 @@ LIBRARY_PREFIX="/usr/local"
 # Set library name to preload
 LIBRARY_NAME="*alloc.so"
 
-# Find allocator lib(s)
-# We assume that there is only one allocator in a given path and it has a corresponding name pattern.
-ALLOCATOR_SYMLINK_PATH="`find $LIBRARY_PREFIX -name "$LIBRARY_NAME" -exec env POSIXLY_CORRECT=1 file {} \; | grep "$BITNESS" | cut -d':' -f1`"
+# Allocator library path
+ALLOCATOR_SYMLINK_PATH=""
 
 # Subroutines
 usage_note()
@@ -33,9 +32,11 @@ usage_note()
   echo "  -n, -N           non-interactive mode for automation"
   echo "  -l, -L           make hard link in system libs"
   echo "  -32              32 bit allocator preload on 32 bit OS"
+  echo "  -b, -B, --base   override allocator base directory"
   echo
   echo "Note: A hard link to the allocator in the system directory"
   echo "      is required for services restricted by the sandbox."
+  echo "Note: Use -b=/usr/local/lib/... to override the default allocator base directory."
   exit 0
 }
 
@@ -68,7 +69,7 @@ enable_global_preload()
       echo "Hard link $get_dirname/$get_link_name created."
     else
       echo "Hard link $get_dirname/$get_link_name already exists."
-   fi
+    fi
     allocator_link="$get_dirname/$get_link_name"
   else
     allocator_link="$ALLOCATOR_SYMLINK_PATH"
@@ -113,32 +114,61 @@ non_interactive="0"
 make_hard_link="0"
 
 # Parse command line
-if [ "x$*" != "x" ]; then
-  arg_list=$*
-  # Read arguments
-  for i in $arg_list
-  do
-    case $i in
-      -h|-H|--help)
-        usage_note
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|-H|--help)
+      usage_note
       ;;
-      -n|-N)
-        non_interactive="1"
+    -n|-N)
+      non_interactive="1"
+      shift
       ;;
-      -l|-L)
-        make_hard_link="1"
+    -l|-L)
+      make_hard_link="1"
+      shift
       ;;
-      -32)
-        BITNESS=32
+    -32)
+      BITNESS=32
+      shift
       ;;
-      *) shift
+    -b|-B|--base)
+      option="$1"
+      shift
+      if [ -z "$1" ]; then
+        echo "ERROR: Option $option requires an argument"
+        exit 2
+      fi
+      LIBRARY_PREFIX="$1"
+      shift
       ;;
-    esac
-  done
-fi
+    -b=*|-B=*|--base=*)
+      LIBRARY_PREFIX="`echo "$1" | sed 's/^[^=]*=//'`"
+      shift
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
 
 check_os
 check_root
+
+# Find allocator lib(s)
+ALLOCATOR_PATHS="`find "$LIBRARY_PREFIX" -name "$LIBRARY_NAME"`"
+ALLOCATOR_COUNT="`printf '%s\n' "$ALLOCATOR_PATHS" | wc -l`"
+
+if [ "$ALLOCATOR_COUNT" -eq 1 ]; then
+  ALLOCATOR_SYMLINK_PATH="$ALLOCATOR_PATHS"
+else
+  for allocator in $ALLOCATOR_PATHS
+  do
+    if file -L "$allocator" | grep ": ELF $BITNESS-bit" >/dev/null; then
+      ALLOCATOR_SYMLINK_PATH="$allocator"
+      break
+    fi
+  done
+fi
 
 if [ "$non_interactive" = "0" ]; then
   if command -v tput >/dev/null 2>&1 && [ -n "`tput colors`" ]; then
