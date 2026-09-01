@@ -311,13 +311,13 @@ if [ "$non_interactive" = "0" ]; then
     IFS= read ans || exit  # Ctrl+C or EOF
     case "$ans" in
       y|Y)
-          break
+        break
       ;;
       n|N)
-          exit
+        exit
       ;;
       *)
-          printf 'Please answer y/Y or n/N\n'
+        printf 'Please answer y/Y or n/N\n'
       ;;
     esac
   done
