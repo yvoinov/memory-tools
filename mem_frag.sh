@@ -46,10 +46,10 @@ if [ "$non_interactive" = "0" ]; then
 fi
 
 if [ "`uname`" = "Linux" ]; then
-  awk '/MemTotal / { total=$2 }
-       /MemFree / { free=$2 }
-       /Buffers / { buf=$2 }
-       /^Cached / { cache=$2 }
+  awk '/MemTotal/ { total=$2 }
+       /MemFree/ { free=$2 }
+       /Buffers/ { buf=$2 }
+       /^Cached/ { cache=$2 }
        END { printf "%.2f'$percent'\n", (1 - (free + buf + cache) / total) * 100 }' /proc/meminfo
 elif [ "`uname`" = "SunOS" ]; then
   if [ -z "`id | grep 'uid=0(root)'`" ]; then
